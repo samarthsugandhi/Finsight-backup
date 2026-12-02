@@ -1,7 +1,59 @@
 import { AppError } from "@/middlewares/error.middleware";
 
-const OLLAMA_URL = process.env.OLLAMA_URL || "http://localhost:11434/api/chat";
+const DEFAULT_OLLAMA_URL = "http://localhost:11434/api/chat";
 const MODEL = process.env.OLLAMA_MODEL || "qwen3:8b";
+
+/** Normalizes OLLAMA_URL from env (strips quotes/spaces, ensures protocol and /api/chat path). */
+function resolveOllamaUrl(): string {
+  const raw = (process.env.OLLAMA_URL || "").trim().replace(/^["']|["']$/g, "");
+  if (!raw) return DEFAULT_OLLAMA_URL;
+
+  const withProtocol = /^https?:\/\//i.test(raw)
+    ? raw
+    : /^(localhost|127\.0\.0\.1)(:|\/|$)/i.test(raw)
+      ? `http://${raw}`
+      : `https://${raw}`;
+
+  try {
+    const parsed = new URL(withProtocol);
+    if (!parsed.pathname || parsed.pathname === "/") {
+      parsed.pathname = "/api/chat";
+    }
+    return parsed.toString();
+  } catch {
+    return withProtocol;
+  }
+}
+
+function buildHeaders(): Record<string, string> {
+  return {
+    "Content-Type": "application/json",
+    // Bypass interstitial warning pages on free tunnel providers (Pinggy / ngrok)
+    "X-Pinggy-No-Screen": "true",
+    "ngrok-skip-browser-warning": "true",
+  };
+}
+
+function getSafeHost(targetUrl: string): string {
+  try {
+    return new URL(targetUrl).host;
+  } catch {
+    return "invalid-url";
+  }
+}
+
+function handleFetchError(error: any, targetUrl: string): never {
+  if (error instanceof AppError) throw error;
+  if (error?.name === "AbortError") {
+    throw new AppError("AI assistant request timed out — local model is taking too long to respond", 504);
+  }
+  const code = error?.cause?.code || error?.code || error?.message || "UNKNOWN";
+  console.error(`[Ollama] Connection failed (${getSafeHost(targetUrl)}):`, code, error?.cause || "");
+  throw new AppError(
+    `AI assistant is unavailable (${code} @ ${getSafeHost(targetUrl)}) — make sure Ollama and your tunnel are running`,
+    503
+  );
+}
 
 async function fetchWithTimeout(url: string, options: any, timeoutMs = 120000) {
   const controller = new AbortController();
@@ -16,20 +68,22 @@ async function fetchWithTimeout(url: string, options: any, timeoutMs = 120000) {
     return response;
   } catch (error: any) {
     clearTimeout(id);
-    if (error.name === "AbortError") {
-      throw new AppError("AI assistant request timed out — local model is taking too long to respond", 504);
-    }
-    throw new AppError("AI assistant is unavailable — make sure Ollama is running locally with the correct model (e.g. `ollama run qwen3:8b`)", 503);
+    handleFetchError(error, url);
   }
 }
 
+async function ensureOk(response: Response, targetUrl: string) {
+  if (response.ok) return;
+  const body = await response.text().catch(() => "");
+  console.error(`[Ollama] HTTP ${response.status} (${getSafeHost(targetUrl)}):`, body.slice(0, 200));
+  throw new AppError(`Ollama returned status ${response.status} from ${getSafeHost(targetUrl)}`, 500);
+}
+
 export async function askOllama(prompt: string) {
-  const response = await fetchWithTimeout(OLLAMA_URL, {
+  const url = resolveOllamaUrl();
+  const response = await fetchWithTimeout(url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Pinggy-No-Screen": "true",
-    },
+    headers: buildHeaders(),
     body: JSON.stringify({
       model: MODEL,
       messages: [
@@ -42,21 +96,17 @@ export async function askOllama(prompt: string) {
     }),
   });
 
-  if (!response.ok) {
-    throw new AppError(`Ollama returned status ${response.status}`, 500);
-  }
+  await ensureOk(response, url);
 
   const data = (await response.json()) as any;
   return data.message.content;
 }
 
 export async function chatOllama(messages: { role: string; content: string }[], jsonMode: boolean = false) {
-  const response = await fetchWithTimeout(OLLAMA_URL, {
+  const url = resolveOllamaUrl();
+  const response = await fetchWithTimeout(url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Pinggy-No-Screen": "true",
-    },
+    headers: buildHeaders(),
     body: JSON.stringify({
       model: MODEL,
       messages,
@@ -68,9 +118,7 @@ export async function chatOllama(messages: { role: string; content: string }[], 
     }),
   });
 
-  if (!response.ok) {
-    throw new AppError(`Ollama returned status ${response.status}`, 500);
-  }
+  await ensureOk(response, url);
 
   const data = (await response.json()) as any;
   return data.message.content;
@@ -86,6 +134,7 @@ export async function streamChatOllama(
   messages: { role: string; content: string }[],
   externalSignal?: AbortSignal
 ): Promise<Response> {
+  const url = resolveOllamaUrl();
   const controller = new AbortController();
   // 120 s — streaming responses can start slowly on local hardware
   const id = setTimeout(() => controller.abort(), 120_000);
@@ -99,12 +148,9 @@ export async function streamChatOllama(
   }
 
   try {
-    const response = await fetch(OLLAMA_URL, {
+    const response = await fetch(url, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Pinggy-No-Screen": "true",
-      },
+      headers: buildHeaders(),
       body: JSON.stringify({
         model: MODEL,
         messages,
@@ -117,19 +163,10 @@ export async function streamChatOllama(
     });
 
     clearTimeout(id);
-
-    if (!response.ok) {
-      throw new AppError(`Ollama returned status ${response.status}`, 500);
-    }
-
+    await ensureOk(response, url);
     return response;
   } catch (error: any) {
     clearTimeout(id);
-    if (error.name === "AbortError") {
-      throw new AppError("AI assistant request timed out — local model is taking too long to respond", 504);
-    }
-    // Re-throw AppError instances as-is
-    if (error instanceof AppError) throw error;
-    throw new AppError("AI assistant is unavailable — make sure Ollama is running locally with the correct model (e.g. `ollama run qwen3:8b`)", 503);
+    handleFetchError(error, url);
   }
 }
