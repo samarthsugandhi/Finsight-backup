@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useId } from "react";
+import { useState, useId, useRef } from "react";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { PageHeader, Card, Button } from "@/components/ui";
@@ -9,7 +9,6 @@ import {
   User,
   Mail,
   Lock,
-  Shield,
   KeyRound,
   Eye,
   EyeOff,
@@ -24,6 +23,9 @@ import {
   X,
   ShieldCheck,
   Sparkles,
+  Star,
+  MessageSquareHeart,
+  Send,
 } from "lucide-react";
 import { AnimatePresence, motion } from "framer-motion";
 
@@ -40,6 +42,16 @@ const PASSWORD_RULES = [
   { id: "num", label: "One number", test: (p) => /\d/.test(p) },
   { id: "sym", label: "One special character (!@#$…)", test: (p) => /[^A-Za-z0-9]/.test(p) },
 ];
+
+const FORMSPREE_ENDPOINT = "https://formspree.io/f/mnpvalpj";
+
+const RATING_LABELS = {
+  1: "Needs improvement",
+  2: "Below expectations",
+  3: "Good",
+  4: "Very good",
+  5: "Excellent",
+};
 
 export default function SettingsPage() {
   const { user, logout, updateUser } = useAuth();
@@ -66,10 +78,22 @@ export default function SettingsPage() {
   // Logout Modal State
   const [showLogoutModal, setShowLogoutModal] = useState(false);
 
+  // Rating & Feedback State
+  const [rating, setRating] = useState(0);
+  const [hoverRating, setHoverRating] = useState(0);
+  const [feedbackText, setFeedbackText] = useState("");
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+  const [feedbackError, setFeedbackError] = useState("");
+  const [feedbackSuccess, setFeedbackSuccess] = useState("");
+
   const nameInputId = useId();
   const currentPasswordId = useId();
   const newPasswordId = useId();
   const confirmPasswordId = useId();
+  const feedbackHeadingId = useId();
+  const feedbackTextareaId = useId();
+  const feedbackErrorId = useId();
+  const feedbackTextareaRef = useRef(null);
 
   // Sync nameInput if user updates
   const handleStartEditName = () => {
@@ -166,6 +190,61 @@ export default function SettingsPage() {
       setPasswordError(err.message || "Failed to change password");
     } finally {
       setSavingPassword(false);
+    }
+  };
+
+  const handleFeedbackSubmit = async (e) => {
+    e.preventDefault();
+    setFeedbackError("");
+    setFeedbackSuccess("");
+
+    if (rating < 1 || rating > 5) {
+      setFeedbackError("Error: Please select a star rating between 1 and 5.");
+      return;
+    }
+
+    const trimmedMessage = feedbackText.trim();
+    if (!trimmedMessage) {
+      setFeedbackError("Error: Please write your feedback in the text box before submitting.");
+      feedbackTextareaRef.current?.focus();
+      return;
+    }
+
+    try {
+      setSubmittingFeedback(true);
+      const res = await fetch(FORMSPREE_ENDPOINT, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({
+          username: user?.name || "FinSight User",
+          email: user?.email || "Not provided",
+          rating: `${rating} / 5 (${RATING_LABELS[rating]})`,
+          ratingScore: rating,
+          message: trimmedMessage,
+        }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg =
+          Array.isArray(data?.errors) && data.errors.length > 0
+            ? data.errors.map((err) => err.message).join(", ")
+            : data?.error || "Failed to send feedback. Please try again.";
+        throw new Error(msg);
+      }
+
+      setFeedbackSuccess("Thank you! Your rating and feedback have been sent.");
+      setRating(0);
+      setHoverRating(0);
+      setFeedbackText("");
+      setTimeout(() => setFeedbackSuccess(""), 6000);
+    } catch (err) {
+      setFeedbackError(err.message || "Failed to send feedback. Please try again.");
+    } finally {
+      setSubmittingFeedback(false);
     }
   };
 
@@ -455,6 +534,179 @@ export default function SettingsPage() {
             <p className="mt-4 text-xs font-editorial text-ink-soft/80">
               Your theme selection is saved locally and synced across sessions automatically.
             </p>
+          </Card>
+
+          {/* RATING AND FEEDBACK CARD */}
+          <Card className="p-6 sm:p-7">
+            <div className="flex items-center gap-3 mb-6 pb-4 border-b border-line">
+              <div className="p-2 rounded-lg bg-horizon/10 text-horizon">
+                <MessageSquareHeart className="h-5 w-5" />
+              </div>
+              <div>
+                <h2
+                  id={feedbackHeadingId}
+                  className="font-screamer text-xl tracking-wide text-ink uppercase"
+                >
+                  Rating and Feedback
+                </h2>
+                <p className="font-editorial text-xs sm:text-sm text-ink-soft">
+                  Spot a broken flow or want something improved? Share your thoughts directly with us.
+                </p>
+              </div>
+            </div>
+
+            {feedbackSuccess && (
+              <motion.div
+                role="status"
+                aria-live="polite"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="mb-5 flex items-start gap-2.5 p-3 rounded-lg border border-horizon/40 bg-horizon/10 text-xs sm:text-sm text-ink font-editorial"
+              >
+                <CheckCircle2 className="h-4 w-4 text-horizon shrink-0 mt-0.5" />
+                <span>{feedbackSuccess}</span>
+              </motion.div>
+            )}
+
+            {feedbackError && (
+              <motion.div
+                id={feedbackErrorId}
+                role="status"
+                aria-live="polite"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="mb-5 flex items-start gap-2.5 p-3 rounded-lg border border-signal-neg/30 bg-signal-neg/10 text-xs sm:text-sm text-signal-neg font-editorial"
+              >
+                <AlertCircle className="h-4 w-4 text-signal-neg shrink-0 mt-0.5" />
+                <span>{feedbackError}</span>
+              </motion.div>
+            )}
+
+            <form
+              action={FORMSPREE_ENDPOINT}
+              method="POST"
+              onSubmit={handleFeedbackSubmit}
+              aria-labelledby={feedbackHeadingId}
+              noValidate
+              className="space-y-5"
+            >
+              <input type="hidden" name="username" value={user?.name || "FinSight User"} />
+              <input type="hidden" name="email" value={user?.email || ""} />
+
+              {/* 5-Star Rating Radio Group */}
+              <fieldset>
+                <legend className="block text-xs uppercase font-semibold tracking-wider text-ink-soft mb-2.5">
+                  Select a Rating <span aria-hidden="true">*</span>
+                </legend>
+                <div
+                  className="flex flex-wrap items-center gap-2"
+                  onMouseLeave={() => setHoverRating(0)}
+                >
+                  {[1, 2, 3, 4, 5].map((starValue) => {
+                    const active = (hoverRating || rating) >= starValue;
+                    const inputId = `${feedbackHeadingId}-star-${starValue}`;
+                    return (
+                      <div key={starValue} className="relative">
+                        <input
+                          id={inputId}
+                          type="radio"
+                          name="rating"
+                          value={starValue}
+                          checked={rating === starValue}
+                          disabled={submittingFeedback}
+                          onChange={() => {
+                            setRating(starValue);
+                            if (feedbackError) setFeedbackError("");
+                            if (feedbackSuccess) setFeedbackSuccess("");
+                          }}
+                          className="peer sr-only"
+                        />
+                        <label
+                          htmlFor={inputId}
+                          onMouseEnter={() => setHoverRating(starValue)}
+                          aria-label={`${starValue} ${starValue === 1 ? "star" : "stars"} - ${RATING_LABELS[starValue]}`}
+                          className={`inline-flex items-center justify-center min-w-12 min-h-12 rounded-xl border transition-all cursor-pointer peer-focus-visible:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-horizon peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-paper ${
+                            active
+                              ? "border-horizon/60 bg-horizon/10 text-horizon shadow-sm scale-[1.03]"
+                              : "border-line bg-paper/50 text-ink-soft/45 hover:border-ink/25 hover:text-ink-soft"
+                          }`}
+                        >
+                          <Star
+                            className={`h-6 w-6 transition-transform ${
+                              active ? "fill-horizon text-horizon" : ""
+                            }`}
+                          />
+                        </label>
+                      </div>
+                    );
+                  })}
+
+                  {(hoverRating || rating) > 0 && (
+                    <span className="ml-2 text-xs sm:text-sm font-editorial font-medium text-ink">
+                      {RATING_LABELS[hoverRating || rating]} ({hoverRating || rating}/5)
+                    </span>
+                  )}
+                </div>
+              </fieldset>
+
+              {/* Feedback Text Box — revealed once any star is selected */}
+              <AnimatePresence initial={false}>
+                {rating > 0 && (
+                  <motion.div
+                    key="feedback-textbox"
+                    initial={{ opacity: 0, y: -8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -8 }}
+                    transition={{ duration: 0.2 }}
+                    className="space-y-4"
+                  >
+                    <div>
+                      <label
+                        htmlFor={feedbackTextareaId}
+                        className="block text-xs uppercase font-semibold tracking-wider text-ink-soft mb-1.5"
+                      >
+                        Your Feedback <span aria-hidden="true">*</span>
+                      </label>
+                      <textarea
+                        ref={feedbackTextareaRef}
+                        id={feedbackTextareaId}
+                        name="message"
+                        rows={4}
+                        required
+                        maxLength={2000}
+                        disabled={submittingFeedback}
+                        value={feedbackText}
+                        onChange={(e) => {
+                          setFeedbackText(e.target.value);
+                          if (feedbackError) setFeedbackError("");
+                        }}
+                        aria-invalid={feedbackError ? "true" : "false"}
+                        aria-describedby={feedbackError ? feedbackErrorId : undefined}
+                        placeholder="Describe any bug, break, requested change, or what you liked/disliked…"
+                        className="w-full rounded-lg border border-line bg-paper-raised px-3.5 py-2.5 text-base sm:text-sm text-ink placeholder:text-ink-soft/45 focus:outline-none focus:border-horizon focus:ring-2 focus:ring-horizon/30 resize-y min-h-[112px]"
+                      />
+                      <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] font-editorial text-ink-soft/70">
+                        <span>
+                          Sent with your account: <strong className="text-ink">{user?.name || "FinSight User"}</strong>
+                          {user?.email ? ` (${user.email})` : ""}
+                        </span>
+                        <span>{feedbackText.length}/2000</span>
+                      </div>
+                    </div>
+
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      disabled={submittingFeedback}
+                      className="w-full sm:w-auto px-5 py-2.5 font-editorial font-semibold cursor-pointer"
+                    >
+                      <Send className="h-4 w-4 mr-2" />
+                      {submittingFeedback ? "Sending Feedback…" : "Submit Feedback"}
+                    </Button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </form>
           </Card>
         </div>
 
