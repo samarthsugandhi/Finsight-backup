@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { AnimatePresence, motion } from "framer-motion";
 import { Button, Input, Card } from "@/components/ui";
+import BackToHomeLink from "@/components/BackToHomeLink";
 
 const formVariants = {
   hidden: { opacity: 0 },
@@ -128,6 +129,9 @@ export default function SignupPage() {
         transition={{ type: "tween", duration: 0.4, ease: "easeInOut" }}
         className="z-10 w-full max-w-sm"
       >
+        <div className="mb-4">
+          <BackToHomeLink />
+        </div>
         <Card layoutId="auth-card" className="w-full bg-paper-raised/80 shadow-2xl backdrop-blur-md border border-line/60 p-6 sm:p-8">
           <p className="font-figure text-[10px] uppercase tracking-[0.3em] text-horizon font-bold">Finsight</p>
           <h1 className="font-screamer mt-3 text-4xl sm:text-5xl text-ink tracking-wide leading-none uppercase">Create Account</h1>
