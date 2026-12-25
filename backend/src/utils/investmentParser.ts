@@ -1,5 +1,7 @@
 import crypto from "crypto";
+import * as XLSX from "xlsx";
 import { extractPdfText } from "@/utils/pdf";
+import { AppError } from "@/middlewares/error.middleware";
 
 export interface ParsedInvestmentItem {
   name: string;
@@ -159,12 +161,123 @@ function parseCsvLines(csvText: string): string[][] {
   return rows;
 }
 
+const EXCEL_EXTENSIONS = [".xls", ".xlsx", ".xlsm", ".xlsb"];
+const EXCEL_MIMETYPES = new Set([
+  "application/vnd.ms-excel",
+  "application/msexcel",
+  "application/x-msexcel",
+  "application/x-ms-excel",
+  "application/x-excel",
+  "application/x-dos_ms_excel",
+  "application/xls",
+  "application/x-xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-excel.sheet.macroenabled.12",
+]);
+
+function isExcelFile(filename: string, mimetype: string, fileBuffer: Buffer): boolean {
+  const lowerName = (filename || "").toLowerCase();
+  const lowerMime = (mimetype || "").toLowerCase();
+  if (EXCEL_EXTENSIONS.some((ext) => lowerName.endsWith(ext))) return true;
+  if (EXCEL_MIMETYPES.has(lowerMime)) return true;
+
+  // Magic-byte check: OLE2 Compound File (.xls) or ZIP (.xlsx) when mimetype is generic
+  if (fileBuffer.length >= 4) {
+    const isOle2 =
+      fileBuffer[0] === 0xd0 &&
+      fileBuffer[1] === 0xcf &&
+      fileBuffer[2] === 0x11 &&
+      fileBuffer[3] === 0xe0;
+    const isZip =
+      fileBuffer[0] === 0x50 &&
+      fileBuffer[1] === 0x4b &&
+      (fileBuffer[2] === 0x03 || fileBuffer[2] === 0x05) &&
+      (fileBuffer[3] === 0x04 || fileBuffer[3] === 0x06);
+    if (isOle2 || (isZip && !lowerName.endsWith(".pdf"))) return true;
+  }
+  return false;
+}
+
+function extractExcelSheets(fileBuffer: Buffer): { sheets: string[][][]; combinedText: string } {
+  let workbook: XLSX.WorkBook;
+  try {
+    workbook = XLSX.read(fileBuffer, { type: "buffer", cellDates: true });
+  } catch {
+    throw new AppError("Could not read Excel file — ensure it is a valid, non-password-protected .xls or .xlsx workbook.", 400);
+  }
+
+  const sheets: string[][][] = [];
+  const textParts: string[] = [];
+
+  for (const sheetName of workbook.SheetNames) {
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) continue;
+
+    const rawRows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      raw: false,
+      defval: "",
+    });
+
+    const normalizedRows: string[][] = rawRows
+      .map((row) => (Array.isArray(row) ? row.map((cell) => String(cell ?? "").trim()) : []))
+      .filter((row) => row.some((cell) => cell.length > 0));
+
+    if (normalizedRows.length > 0) {
+      sheets.push(normalizedRows);
+      textParts.push(sheetName);
+      for (const r of normalizedRows.slice(0, 60)) {
+        textParts.push(r.join(" "));
+      }
+    }
+  }
+
+  return { sheets, combinedText: textParts.join("\n") };
+}
+
 export async function parseInvestmentDocument(
   fileBuffer: Buffer,
   filename: string,
   mimetype: string,
   userId: number
 ): Promise<InvestmentParseResult> {
+  if (isExcelFile(filename, mimetype, fileBuffer)) {
+    const { sheets, combinedText } = extractExcelSheets(fileBuffer);
+    const broker = detectBroker(combinedText, filename);
+
+    const sharedHashes = new Set<string>();
+    const allValidItems: ParsedInvestmentItem[] = [];
+    let totalSkipped = 0;
+    let totalFound = 0;
+    let detectedType: InvestmentParseResult["statementType"] = "HOLDINGS";
+
+    for (const sheetRows of sheets) {
+      if (sheetRows.length < 2) continue;
+      const parsed = parseTabularRows(sheetRows, broker, userId, sharedHashes);
+      if (parsed.validItems.length > 0) {
+        allValidItems.push(...parsed.validItems);
+        totalSkipped += parsed.skippedRows;
+        totalFound += parsed.totalFound;
+        if (parsed.statementType === "TRADEBOOK") {
+          detectedType = "TRADEBOOK";
+        }
+      }
+    }
+
+    if (allValidItems.length > 0) {
+      return {
+        broker,
+        statementType: detectedType,
+        totalFound,
+        validItems: allValidItems,
+        skippedRows: totalSkipped,
+      };
+    }
+
+    // Fallback to regex extraction if spreadsheet had single-column text rows
+    return parseTextReport(combinedText, broker, userId);
+  }
+
   const isPdf = mimetype === "application/pdf" || filename.toLowerCase().endsWith(".pdf");
 
   let rawText = "";
@@ -193,20 +306,21 @@ export async function parseInvestmentDocument(
 function parseTabularRows(
   rows: string[][],
   broker: string,
-  userId: number
+  userId: number,
+  seenHashes: Set<string> = new Set<string>()
 ): InvestmentParseResult {
-  // Find header row
+  // Find header row (scan up to 50 rows since Excel broker exports often have metadata blocks at top)
   let headerIndex = -1;
   let headers: string[] = [];
 
-  for (let i = 0; i < Math.min(rows.length, 15); i++) {
-    const candidate = rows[i].map((h) => h.toLowerCase());
+  for (let i = 0; i < Math.min(rows.length, 50); i++) {
+    const candidate = rows[i].map((h) => h.replace(/\s+/g, " ").trim().toLowerCase());
     const hasNameOrSymbol = candidate.some((h) =>
-      /instrument|symbol|stock|security|scrip|name|scheme/.test(h)
+      /instrument|symbol|stock|security|scrip|name|scheme|company/.test(h)
     );
     const hasQty = candidate.some((h) => /quantity|qty|units|shares/.test(h));
     const hasPriceOrInvested = candidate.some((h) =>
-      /price|cost|invested|buy|avg|rate|nav|value|amount/.test(h)
+      /price|cost|invested|buy|avg|rate|nav|value|amount|val/.test(h)
     );
 
     if (hasNameOrSymbol && (hasQty || hasPriceOrInvested)) {
@@ -229,14 +343,14 @@ function parseTabularRows(
   // Map header columns
   const colMap = {
     symbol: headers.findIndex((h) => /symbol|scrip|ticker/.test(h)),
-    name: headers.findIndex((h) => /instrument|security|name|stock|scheme|description/.test(h)),
+    name: headers.findIndex((h) => /instrument|security|name|stock|scheme|company|description/.test(h)),
     qty: headers.findIndex((h) => /quantity|qty|units|balance|shares/.test(h)),
     buyPrice: headers.findIndex((h) =>
       /avg.*cost|buy.*price|avg.*price|cost.*price|purchase.*nav|buy.*avg|trade.*price|exec.*price|^price$|^rate$/.test(h)
     ),
-    invested: headers.findIndex((h) => /invested|buy.*value|total.*cost|amount.*invested|trade.*val/.test(h)),
-    currentPrice: headers.findIndex((h) => /ltp|current.*price|market.*price|^nav$|last.*price|^cmp$/.test(h)),
-    currentValue: headers.findIndex((h) => /current.*value|cur.*val|market.*val|valuation|present.*val/.test(h)),
+    invested: headers.findIndex((h) => /invested|buy.*val|total.*cost|amount.*invested|trade.*val|cost.*val/.test(h)),
+    currentPrice: headers.findIndex((h) => /ltp|current.*price|market.*price|closing.*price|^nav$|last.*price|^cmp$/.test(h)),
+    currentValue: headers.findIndex((h) => /current.*val|cur\.?\s*val|market.*val|valuation|present.*val/.test(h)),
     pnl: headers.findIndex((h) => /p&l|profit.*loss|unrealized|gain.*loss|returns/.test(h)),
     date: headers.findIndex((h) => /trade.*date|order.*date|txn.*date|^date$|order.*time/.test(h)),
     side: headers.findIndex((h) => /trade.*type|^side$|^type$|transaction.*type|action|buy.*sell/.test(h)),
@@ -249,7 +363,6 @@ function parseTabularRows(
 
   const validItems: ParsedInvestmentItem[] = [];
   let skippedRows = 0;
-  const seenHashes = new Set<string>();
 
   for (let i = headerIndex + 1; i < rows.length; i++) {
     const row = rows[i];

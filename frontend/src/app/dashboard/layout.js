@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import ProtectedRoute from "@/components/ProtectedRoute";
+import { useAuth } from "@/context/AuthContext";
 import DashboardHeader from "@/components/DashboardHeader";
 import Sidebar from "@/components/Sidebar";
 import BottomTabBar from "@/components/BottomTabBar";
@@ -10,11 +11,12 @@ import FinAIChat from "@/components/FinAIChat";
 import ModuleGuideButton from "@/components/ModuleGuideButton";
 
 export default function DashboardLayout({ children }) {
+  const { user } = useAuth();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   return (
     <ProtectedRoute>
-      <FinanceProvider>
+      <FinanceProvider key={user?.id || "anon"}>
         <div className="flex min-h-screen bg-paper">
           {/* Desktop sidebar — hidden on mobile */}
           <Sidebar mobileOpen={mobileNavOpen} onClose={() => setMobileNavOpen(false)} />

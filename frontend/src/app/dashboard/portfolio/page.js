@@ -735,7 +735,7 @@ function StatementModal({ onClose, onSuccess }) {
               Import Investment Statement
             </h2>
             <p className="text-xs text-ink-soft mt-0.5">
-              Supported: Zerodha, Groww, CAMS, Angel One CSV / PDF
+              Supported: Zerodha, Groww, CAMS, Angel One CSV / Excel (.xls, .xlsx) / PDF
             </p>
           </div>
           <button

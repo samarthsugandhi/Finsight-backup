@@ -1,3 +1,4 @@
+import * as XLSX from "xlsx";
 import { parseInvestmentDocument } from "../investmentParser";
 
 let failures = 0;
@@ -105,7 +106,59 @@ SGB 2026 Series I,SGB1234,10,4800.00,48000.00,6200.00,62000.00
   );
   assert("identical CSV produces identical importHash (Idempotent)", parsedAgain.validItems[0].importHash === item1.importHash);
 
-  // 5. Corrupt / empty rows handled gracefully
+  // 5. Excel (.xlsx) Multi-Sheet Workbook with Metadata Rows at Top
+  const wbXlsx = XLSX.utils.book_new();
+  const summarySheet = XLSX.utils.aoa_to_sheet([
+    ["Zerodha Console Holdings Report"],
+    ["Client ID", "AB1234"],
+    ["Generated", "2026-12-25"],
+  ]);
+  XLSX.utils.book_append_sheet(wbXlsx, summarySheet, "Summary");
+
+  const holdingsRows = [
+    ["Account", "Holdings Breakdown"],
+    ["PAN", "ABCDE1234F"],
+    [],
+    ["Instrument", "Qty.", "Avg. cost", "LTP", "Cur. val", "P&L"],
+    ["RELIANCE", 10, 2500, 2800, 28000, 3000],
+    ["HDFCBANK", 20, 1500, 1650, 33000, 3000],
+    ["Total", "", "", "", 61000, 6000],
+  ];
+  const holdingsSheet = XLSX.utils.aoa_to_sheet(holdingsRows);
+  XLSX.utils.book_append_sheet(wbXlsx, holdingsSheet, "Equity");
+
+  const xlsxBuffer = XLSX.write(wbXlsx, { type: "buffer", bookType: "xlsx" }) as Buffer;
+  const parsedXlsx = await parseInvestmentDocument(
+    xlsxBuffer,
+    "zerodha_holdings.xlsx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    1
+  );
+
+  assert("parses .xlsx workbook with metadata header rows", parsedXlsx.validItems.length === 2, `got ${parsedXlsx.validItems.length}`);
+  assert("detects Zerodha broker from .xlsx workbook", parsedXlsx.broker === "Zerodha", `got ${parsedXlsx.broker}`);
+  const xlsxReliance = parsedXlsx.validItems.find((i) => i.name === "RELIANCE");
+  assert("extracts RELIANCE values from .xlsx accurately", xlsxReliance?.investedAmount === 25000 && xlsxReliance?.currentValue === 28000);
+
+  // 6. Legacy Excel (.xls / BIFF8) Workbook
+  const wbXls = XLSX.utils.book_new();
+  const xlsSheet = XLSX.utils.aoa_to_sheet([
+    ["Scheme Name", "Units", "Purchase NAV", "Amount Invested", "Current NAV", "Current Value"],
+    ["Axis Bluechip Fund Direct Growth", 100, 45, 4500, 52, 5200],
+  ]);
+  XLSX.utils.book_append_sheet(wbXls, xlsSheet, "Mutual Funds");
+  const xlsBuffer = XLSX.write(wbXls, { type: "buffer", bookType: "xls" }) as Buffer;
+  const parsedXls = await parseInvestmentDocument(
+    xlsBuffer,
+    "groww_mf_report.xls",
+    "application/vnd.ms-excel",
+    1
+  );
+
+  assert("parses legacy .xls (BIFF8) workbook", parsedXls.validItems.length === 1, `got ${parsedXls.validItems.length}`);
+  assert("classifies .xls mutual fund correctly", parsedXls.validItems[0]?.type === "MUTUAL_FUND");
+
+  // 7. Corrupt / empty rows handled gracefully
   const garbageCsv = `
 Header1,Header2
 Random,Noise

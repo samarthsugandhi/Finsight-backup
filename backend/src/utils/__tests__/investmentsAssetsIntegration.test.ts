@@ -2,6 +2,7 @@ import { prisma } from "../../database/prisma";
 import { portfolioService } from "../../services/portfolio.service";
 import { InvestmentStatementsService } from "../../services/investmentStatements.service";
 import { healthScoreService } from "../../services/healthScore.service";
+import { authService } from "../../services/auth.service";
 
 let failures = 0;
 function assert(name: string, cond: boolean, detail?: string) {
@@ -134,7 +135,34 @@ TEST_STOCK_BETA,30,450.00,480.00,14400.00,900.00,6.67
     healthMonthly.monthly.liquidPortfolioAssets >= Math.floor(foundFd?.currentValue! * 0.5)
   );
 
-  // 7. Cleanup Test Holdings
+  // 7. Strict Multi-Tenant User Isolation Check
+  // Ensure a freshly signed-up user never sees demo user's holdings or net worth
+  const isolatedEmail = `isolation-test-${Date.now()}@finsight.dev`;
+  const freshUserRes = await authService.signup({
+    name: "Fresh Isolated User",
+    email: isolatedEmail,
+    password: "FreshUser123!",
+  });
+
+  try {
+    const freshPortfolio = await portfolioService.list(freshUserRes.user.id);
+    assert("Fresh user starts with 0 holdings", freshPortfolio.holdings.length === 0);
+    assert("Fresh user totalInvested is 0", freshPortfolio.summary.totalInvested === 0);
+    assert("Fresh user totalCurrent is 0", freshPortfolio.summary.totalCurrent === 0);
+    assert("Fresh user estimatedTotalValue is 0", freshPortfolio.summary.estimatedTotalValue === 0);
+
+    let blockedAccess = false;
+    try {
+      await portfolioService.remove(freshUserRes.user.id, goldHolding.id);
+    } catch {
+      blockedAccess = true;
+    }
+    assert("Fresh user cannot delete another user's holding", blockedAccess);
+  } finally {
+    await prisma.user.delete({ where: { id: freshUserRes.user.id } });
+  }
+
+  // 8. Cleanup Test Holdings
   await prisma.portfolioHolding.deleteMany({
     where: {
       userId,

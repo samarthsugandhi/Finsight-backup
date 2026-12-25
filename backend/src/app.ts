@@ -27,6 +27,10 @@ app.use(express.json({ limit: "100kb" }));
 app.use(cookieParser());
 app.use(morgan(env.NODE_ENV === "production" ? "combined" : "dev"));
 app.use("/api", apiLimiter);
+app.use("/api", (_req, res, next) => {
+  res.setHeader("Cache-Control", "private, no-store, max-age=0");
+  next();
+});
 
 // --- Routes ---
 app.get("/api/health-check", async (req, res) => {

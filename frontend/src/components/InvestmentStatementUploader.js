@@ -16,16 +16,24 @@ import {
 import { api } from "@/lib/api";
 import { useFinance } from "@/context/FinanceContext";
 
-const ACCEPTED_EXTENSIONS = [".pdf", ".csv", ".tsv"];
+const ACCEPTED_EXTENSIONS = [".pdf", ".csv", ".tsv", ".xls", ".xlsx", ".xlsm", ".xlsb"];
+const ACCEPTED_MIME_TYPES = new Set([
+  "application/pdf",
+  "text/csv",
+  "text/tab-separated-values",
+  "application/vnd.ms-excel",
+  "application/msexcel",
+  "application/x-msexcel",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "application/vnd.ms-excel.sheet.macroenabled.12",
+]);
 
 function isValidInvestmentFile(file) {
   if (!file) return false;
   const lower = file.name.toLowerCase();
   return (
     ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext)) ||
-    file.type === "application/pdf" ||
-    file.type === "text/csv" ||
-    file.type === "text/tab-separated-values"
+    ACCEPTED_MIME_TYPES.has((file.type || "").toLowerCase())
   );
 }
 
@@ -46,7 +54,7 @@ export default function InvestmentStatementUploader({ onProcessed, onClose }) {
 
   const handleFile = useCallback((f) => {
     if (!isValidInvestmentFile(f)) {
-      setErrorMsg("Please upload a valid PDF, CSV, or TSV statement file.");
+      setErrorMsg("Please upload a valid PDF, CSV, TSV, or Excel (.xls / .xlsx) statement file.");
       setFile(null);
       return;
     }
@@ -205,7 +213,7 @@ export default function InvestmentStatementUploader({ onProcessed, onClose }) {
             <input
               ref={inputRef}
               type="file"
-              accept=".pdf,.csv,.tsv,text/csv,text/tab-separated-values,application/pdf"
+              accept=".pdf,.csv,.tsv,.xls,.xlsx,.xlsm,.xlsb,text/csv,text/tab-separated-values,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               onChange={handleInputChange}
               className="sr-only"
               id="investment-statement-input"
@@ -293,7 +301,7 @@ export default function InvestmentStatementUploader({ onProcessed, onClose }) {
                       <span className="text-horizon underline underline-offset-2 cursor-pointer">
                         browse to select
                       </span>{" "}
-                      — CSV, TSV, or PDF (max 15 MB)
+                      — CSV, TSV, Excel (.xls / .xlsx), or PDF (max 15 MB)
                     </p>
                   </div>
 
