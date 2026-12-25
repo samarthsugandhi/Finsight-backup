@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ResponsiveContainer,
@@ -107,25 +107,27 @@ export default function DashboardPage() {
 
   const now = new Date();
   const [periodMode, setPeriodMode] = useState("monthly"); // "monthly" | "yearly" | "all_time"
-  const [selectedMonth, setSelectedMonth] = useState(now.getMonth() + 1);
-  const [selectedYear, setSelectedYear] = useState(now.getFullYear());
+  const [selectedMonth, setSelectedMonth] = useState(() => now.getMonth() + 1);
+  const [selectedYear, setSelectedYear] = useState(() => now.getFullYear());
 
   const [periodSummary, setPeriodSummary] = useState(null);
   const [periodHealth, setPeriodHealth] = useState(null);
   const [periodTransactions, setPeriodTransactions] = useState([]);
   const [periodBudgets, setPeriodBudgets] = useState([]);
-  const [periodLoading, setPeriodLoading] = useState(false);
+  const [periodLoading, setPeriodLoading] = useState(true);
   const [periodError, setPeriodError] = useState("");
 
   const [chartType, setChartType] = useState("pie");
+  const prevSummaryRef = useRef(summary);
+  const prevPeriodRef = useRef({ periodMode, selectedMonth, selectedYear });
 
   // Time-based greeting
   const greetingTime = useMemo(() => {
-    const hr = now.getHours();
+    const hr = new Date().getHours();
     if (hr < 12) return "Good morning";
     if (hr < 17) return "Good afternoon";
     return "Good evening";
-  }, [setPeriodLoading, setPeriodError, setPeriodSummary, setPeriodHealth, setPeriodTransactions, setPeriodBudgets]);
+  }, []);
 
   const periodLabel = useMemo(() => {
     if (periodMode === "monthly") {
@@ -166,15 +168,28 @@ export default function DashboardPage() {
     } finally {
       setPeriodLoading(false);
     }
-  }, [setPeriodLoading, setPeriodError, setPeriodSummary, setPeriodHealth, setPeriodTransactions, setPeriodBudgets]);
+  }, []);
 
   useEffect(() => {
-    if (!loading && summary) {
-      fetchPeriodData(periodMode, selectedMonth, selectedYear);
-    }
-  }, [loading, summary, periodMode, selectedMonth, selectedYear, fetchPeriodData]);
+    const prevSummary = prevSummaryRef.current;
+    const prevPeriod = prevPeriodRef.current;
+    prevSummaryRef.current = summary;
+    prevPeriodRef.current = { periodMode, selectedMonth, selectedYear };
 
-  if (loading) {
+    const periodChanged =
+      prevPeriod.periodMode !== periodMode ||
+      prevPeriod.selectedMonth !== selectedMonth ||
+      prevPeriod.selectedYear !== selectedYear;
+
+    // Skip the redundant second fetch when store `summary` transitions from null -> initial object
+    if (!periodChanged && prevSummary === null && summary !== null) {
+      return;
+    }
+
+    fetchPeriodData(periodMode, selectedMonth, selectedYear);
+  }, [summary, periodMode, selectedMonth, selectedYear, fetchPeriodData]);
+
+  if (loading || (!periodSummary && periodLoading && !periodError)) {
     return (
       <div className="mx-auto w-full max-w-6xl flex-1 px-4 sm:px-6 py-8 font-editorial">
         <div className="h-8 w-44 animate-pulse rounded bg-ink/10 mb-2" />
